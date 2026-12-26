@@ -54,6 +54,7 @@ DEFAULTS = {
     "show_gpu": True,
     "show_mem": True,
     "show_net": False,
+    "show_fan": True,
     "anchor": 0,          # 0 左 1 中 2 右
     "interval_ms": 500,
     "autostart": False,
@@ -190,6 +191,35 @@ class HwBridge:
             import traceback
             dlog("bridge err " + traceback.format_exc())
 
+    @staticmethod
+    def _fan_rpm(obj, kind):
+        """从 FanDatas 里按名称挑一个 RPM：cpu/cha 取主板，gpu 取显卡。"""
+        try:
+            datas = obj.FanDatas
+            if not datas or datas.Count == 0:
+                return None
+            picked = None
+            for f in datas:
+                try:
+                    name = str(getattr(f, "Name", "")).upper()
+                    speed = float(getattr(f, "Speed", 0) or 0)
+                except Exception:
+                    continue
+                if speed <= 0:
+                    continue
+                if kind == "gpu":
+                    return speed  # GPU 风扇多为同速，取第一个即可
+                if kind == "cpu" and "CPU" in name and "FAN" in name:
+                    return speed
+                if kind == "cha" and ("CHA" in name or "CHASSIS" in name
+                                      or "AUX" in name):
+                    return speed
+                if picked is None:
+                    picked = speed
+            return picked
+        except Exception:
+            return None
+
     def _cycle(self, hm):
         box = {}
 
@@ -207,6 +237,15 @@ class HwBridge:
                     if c.CoreClockValue is not None and float(c.CoreClockValue) > 0:
                         out["cpu_clock_mhz"] = float(c.CoreClockValue)
                 try:
+                    mb = hi.MBLoadInfo
+                    if mb is not None:
+                        for kind in ("cpu", "cha"):
+                            rpm = self._fan_rpm(mb, kind)
+                            if rpm is not None:
+                                out[f"{kind}_fan_rpm"] = rpm
+                except Exception:
+                    pass
+                try:
                     gl = hi.GPULoadInfo
                     if gl is not None and gl.Count > 0:
                         g0 = gl[0]
@@ -218,6 +257,9 @@ class HwBridge:
                             out["gpu_clock_mhz"] = float(g0.CoreClockValue)
                         if g0.Used is not None:
                             out["gpu_mem_used_gb"] = float(g0.Used) / 1024.0
+                        rpm = self._fan_rpm(g0, "gpu")
+                        if rpm is not None:
+                            out["gpu_fan_rpm"] = rpm
                 except Exception:
                     pass
                 box["out"] = out
@@ -349,14 +391,14 @@ class Sensors:
         try:
             r = subprocess.run(
                 ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,"
-                 "clocks.current.graphics,memory.used", "--format=csv,noheader,nounits"],
+                 "clocks.current.graphics,memory.used,fan.speed", "--format=csv,noheader,nounits"],
                 capture_output=True, text=True, timeout=5, creationflags=0x08000000)
             line = r.stdout.split("\n")[0].strip()
             if not line:
                 return
-            parts = [x.strip() for x in line.split(",")[:4]]
+            parts = [x.strip() for x in line.split(",")[:5]]
             d = {}
-            for key, val in zip(("gpu_load", "gpu_temp", "gpu_clock_mhz", "gpu_mem_used_mib"), parts):
+            for key, val in zip(("gpu_load", "gpu_temp", "gpu_clock_mhz", "gpu_mem_used_mib", "gpu_fan_pct"), parts):
                 try:
                     d[key] = float(val)
                 except ValueError:
@@ -379,7 +421,8 @@ class Sensors:
         with self.lock:
             d = {k: v for k, v in self.data.items()
                  if k not in ("cpu_temp", "cpu_clock_mhz", "gpu_temp",
-                              "gpu_clock_mhz", "gpu_load", "gpu_mem_used_gb", "mem_temp")
+                              "gpu_clock_mhz", "gpu_load", "gpu_mem_used_gb", "mem_temp",
+                              "cpu_fan_rpm", "cha_fan_rpm", "gpu_fan_rpm", "gpu_fan_pct")
                  or now - self._ts.get(k, 0) <= 6}
         if self.bridge.mem_temp is not None and "mem_temp" not in d:
             d["mem_temp"] = self.bridge.mem_temp

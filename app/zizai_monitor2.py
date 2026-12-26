@@ -45,7 +45,8 @@ TXT_MAIN = (230, 237, 243, 255)
 TXT_SUB = (139, 148, 158, 255)
 BAR_TRACK = (255, 255, 255, 22)
 ACCENT = {"cpu": (88, 166, 255), "gpu": (86, 211, 100),
-          "mem": (188, 140, 255), "net": (247, 129, 102)}
+          "mem": (188, 140, 255), "net": (247, 129, 102),
+          "fan": (45, 200, 190)}
 
 
 class RECT(ctypes.Structure):
@@ -190,6 +191,25 @@ def _ic_net(px, col):
 
 ICONS = {"cpu": _ic_cpu, "gpu": _ic_gpu, "mem": _ic_mem, "net": _ic_net}
 
+def _ic_fan(px, col):
+    import math
+    img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    w = max(2, px // 8)
+    cx, cy = px // 2, px // 2
+    r = int(px * 0.42)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=col, width=w)
+    for ang in (0, 120, 240):
+        x2 = cx + int(r * 0.85 * math.cos(math.radians(ang)))
+        y2 = cy + int(r * 0.85 * math.sin(math.radians(ang)))
+        d.line([cx, cy, x2, y2], fill=col, width=w)
+    d.ellipse([cx - int(px * 0.10), cy - int(px * 0.10),
+               cx + int(px * 0.10), cy + int(px * 0.10)], fill=col)
+    return img
+
+
+ICONS["fan"] = _ic_fan
+
 
 class App:
     def _set_signatures(self):
@@ -284,7 +304,7 @@ class App:
         self._last_wh = (1, 1)
         self.menu_ids = {
             "vert": 201, "hori": 202,
-            "cpu": 211, "gpu": 212, "mem": 213, "net": 214,
+            "cpu": 211, "gpu": 212, "mem": 213, "net": 214, "fan": 215,
             "a0": 221, "a1": 222, "a2": 223,
             "i1": 231, "i2": 232, "i5": 233,
             "auto": 241, "exit": 250, "toggle": 260,
@@ -390,6 +410,11 @@ class App:
                          "sub": " · ".join(sub),
                          "val": f"{load:.0f}%" if load is not None else "",
                          "load": load})
+        if self.s.get("show_fan"):
+            sub = self._parts_fan(d)
+            if sub:
+                rows.append({"key": "fan", "label": "风扇",
+                             "sub": " · ".join(sub), "val": "", "load": None})
         if self.s.get("show_net"):
             down, up = d.get("net_down"), d.get("net_up")
             rows.append({"key": "net", "label": "网络",
@@ -425,6 +450,18 @@ class App:
         if d.get("mem_temp") is not None:
             sub.append(f"{d['mem_temp']:.0f}°C")
         return sub, d.get("mem_load")
+
+    def _parts_fan(self, d):
+        sub = []
+        if d.get("cpu_fan_rpm"):
+            sub.append(f"CPU {d['cpu_fan_rpm']:.0f} RPM")
+        if d.get("cha_fan_rpm"):
+            sub.append(f"机箱 {d['cha_fan_rpm']:.0f} RPM")
+        if d.get("gpu_fan_rpm"):
+            sub.append(f"GPU {d['gpu_fan_rpm']:.0f} RPM")
+        elif d.get("gpu_fan_pct") is not None:
+            sub.append(f"GPU 风扇 {d['gpu_fan_pct']:.0f}%")
+        return sub
 
     def render_vertical(self, rows):
         sc, ss = self.sc, SS
@@ -573,7 +610,10 @@ class App:
         for key, label, parts_fn, require_load in (
                 ("cpu", "处理器", self._parts_cpu, False),
                 ("gpu", "显卡", self._parts_gpu, False),
-                ("mem", "内存", self._parts_mem, True)):
+                ("mem", "内存", self._parts_mem, True),
+                ("fan", "风扇", lambda d: (self._parts_fan(d), None), False)):
+            if not self.s.get(f"show_{key}", True):
+                continue
             sub, load = parts_fn(d)
             if require_load and load is None:
                 continue
@@ -686,7 +726,8 @@ class App:
         u.CheckMenuItem(m, ids["vert"], MENU_CHECK if self.s.get("vertical") else 0)
         u.AppendMenuW(m, MF_SEPARATOR, 0, None)
         for key, mid, label in (("show_cpu", "cpu", "CPU 性能"), ("show_gpu", "gpu", "GPU 性能"),
-                                ("show_mem", "mem", "内存性能"), ("show_net", "net", "当前网速")):
+                                ("show_mem", "mem", "内存性能"), ("show_net", "net", "当前网速"),
+                                ("show_fan", "fan", "风扇转速")):
             u.AppendMenuW(m, MF_STRING, ids[mid], label)
             u.CheckMenuItem(m, ids[mid], MENU_CHECK if self.s.get(key) else 0)
         u.AppendMenuW(m, MF_SEPARATOR, 0, None)
@@ -729,6 +770,8 @@ class App:
             self.s["show_mem"] = not self.s.get("show_mem")
         elif wid == ids["net"]:
             self.s["show_net"] = not self.s.get("show_net")
+        elif wid == ids["fan"]:
+            self.s["show_fan"] = not self.s.get("show_fan")
         elif wid in (ids["a0"], ids["a1"], ids["a2"]):
             self.s["anchor"] = 0 if wid == ids["a0"] else (1 if wid == ids["a1"] else 2)
             self.s["pos_x"] = self.s["pos_y"] = None  # 重新定位
@@ -857,6 +900,7 @@ class App:
                 save_settings(self.s)
                 u.SetWindowPos(self.hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x3)
                 u.ShowWindow(self.hwnd, SW_SHOW)
+                self._last_sig = None  # 双击时强制重绘，避免缓存命中而看起来没反应
                 self.tick()
             except Exception:
                 pass
