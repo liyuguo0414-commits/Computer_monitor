@@ -498,6 +498,7 @@ class App:
         W, H = int(w * ss), int(h * ss)
         img = Image.new("RGB", (W, H), self.back)
         dr = ImageDraw.Draw(img)
+        dlog(f"render_h back={self.back} fore={self.fore} wh=({w}, {h})")
         fg = self.fore
         div_col = _mix(self.back + (255,), fg + (255,), 0.25)[:3]
         cx = (pad + (icon_w + 8 if segs else 0)) * ss + 6 * ss
@@ -536,18 +537,38 @@ class App:
         w, h, x, y = geom
         tl, tt, tr, tb = tray
         self.last_sample = time.time()
+        self._sampled_pos = (x, y)
         try:
-            sx = x - 6
-            if sx < tl:
-                sx = x + w + 2
-            box = (max(tl, sx), y + 2, min(tr, sx + 5), min(tb, y + h - 2))
-            img = ImageGrab.grab(bbox=box, all_screens=True).resize((1, 1))
-            rr, gg, bb = img.getpixel((0, 0))[:3]
+            # 只取中部横带，避免上下边缘线；左右各取一段，用中位数抗图标干扰
+            y0 = max(tt, y + max(2, h // 4))
+            y1 = max(y0 + 1, min(tb, y + h - max(2, h // 4)))
+            boxes = []
+            left = (max(tl, x - 16), y0, max(tl, x - 2), y1)
+            if left[2] - left[0] >= 2:
+                boxes.append(left)
+            right = (min(tr, x + w + 2), y0, min(tr, x + w + 16), y1)
+            if right[2] - right[0] >= 2:
+                boxes.append(right)
+            pixels = []
+            for box in boxes:
+                pixels.extend(ImageGrab.grab(bbox=box, all_screens=True).getdata())
+            if not pixels:
+                return
+
+            def _median(vals):
+                s = sorted(vals)
+                n = len(s)
+                return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) // 2
+
+            rr, gg, bb = (_median([p[i] for p in pixels]) for i in range(3))
             lum = (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255.0
             self.back = (rr, gg, bb)
             self.fore = (24, 24, 24) if lum > 0.55 else (238, 238, 238)
+            dlog(f"sample boxes={boxes} n={len(pixels)} back={self.back} fore={self.fore}")
         except Exception:
-            self.back, self.fore = (32, 32, 32), (238, 238, 238)
+            import traceback
+            dlog("sample err " + traceback.format_exc())
+            pass  # 采样失败时保留上一帧底色，不跳成深色
 
     def _segs(self, d):
         segs = []
@@ -579,9 +600,11 @@ class App:
             u.ShowWindow(self.hwnd, SW_HIDE)
             return
         # 背景采样先行：底色变化会使缓存签名失效
-        if time.time() - self.last_sample > 2.0 and not self.s.get("vertical"):
+        if not self.s.get("vertical"):
             px0, py0 = self.s.get("pos_x"), self.s.get("pos_y")
-            if px0 is not None and py0 is not None:
+            if px0 is not None and py0 is not None and (
+                    getattr(self, "_sampled_pos", None) != (px0, py0)
+                    or time.time() - self.last_sample > 2.0):
                 self._sample_bg((self._last_wh[0], self._last_wh[1], px0, py0),
                                 self.tray_rect())
         # 渲染缓存：数值/位置/底色都没变时跳过重绘（窗口已显示）
