@@ -498,7 +498,6 @@ class App:
         W, H = int(w * ss), int(h * ss)
         img = Image.new("RGB", (W, H), self.back)
         dr = ImageDraw.Draw(img)
-        dlog(f"render_h back={self.back} fore={self.fore} wh=({w}, {h})")
         fg = self.fore
         div_col = _mix(self.back + (255,), fg + (255,), 0.25)[:3]
         cx = (pad + (icon_w + 8 if segs else 0)) * ss + 6 * ss
@@ -517,7 +516,9 @@ class App:
         return img.resize((w, h), Image.LANCZOS)
 
     def _blit(self, hdc, img, w, h):
-        data = img.tobytes()
+        # StretchDIBits 按 BGR 取色，Pillow 是 RGB；不换通道会把蓝灰任务栏画成桃粉
+        bands = img.split()  # 不用 r/g/b，避免覆盖全局 gdi32
+        data = Image.merge("RGB", (bands[2], bands[1], bands[0])).tobytes()
         stride3 = w * 3
         stride = (stride3 + 3) // 4 * 4
         if stride != stride3:
@@ -564,10 +565,7 @@ class App:
             lum = (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255.0
             self.back = (rr, gg, bb)
             self.fore = (24, 24, 24) if lum > 0.55 else (238, 238, 238)
-            dlog(f"sample boxes={boxes} n={len(pixels)} back={self.back} fore={self.fore}")
         except Exception:
-            import traceback
-            dlog("sample err " + traceback.format_exc())
             pass  # 采样失败时保留上一帧底色，不跳成深色
 
     def _segs(self, d):
