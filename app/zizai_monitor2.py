@@ -898,7 +898,9 @@ class App:
                 self._hidden = False
                 self.s["hidden"] = False
                 save_settings(self.s)
-                u.SetWindowPos(self.hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x3)
+                dlog("ping: double-click, flash window")
+                u.SetWindowPos(self.hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, 0x3)  # HWND_TOP
+                u.ShowWindow(self.hwnd, SW_HIDE)
                 u.ShowWindow(self.hwnd, SW_SHOW)
                 self._last_sig = None  # 双击时强制重绘，避免缓存命中而看起来没反应
                 self.tick()
