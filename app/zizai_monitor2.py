@@ -325,6 +325,7 @@ class App:
                                       None, None, hinst, None)
         self._ev = k.CreateEventW(None, False, False, "ZizaiMonitor_Ping")
         self._hidden = bool(self.s.get("hidden"))
+        self._quit = False
         self._nid = None
         try:
             self._nid = NOTIFYICONDATAW()
@@ -749,6 +750,7 @@ class App:
     def on_command(self, wid):
         ids = self.menu_ids
         if wid == ids["exit"]:
+            self._quit = True
             if self._nid:
                 s32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
             u.KillTimer(self.hwnd, 1)
@@ -879,6 +881,7 @@ class App:
             self.s["placed"] = False
             return 0
         if msg == WM_DESTROY:
+            self._quit = True
             u.PostQuitMessage(0)
             return 0
         u.DefWindowProcW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t,
@@ -892,6 +895,8 @@ class App:
             u.TranslateMessage(ctypes.byref(msg))
             u.DispatchMessageW(ctypes.byref(msg))
             continue
+        if getattr(self, "_quit", False):
+            return
         if self._ev and k.WaitForSingleObject(self._ev, 0) == 0:
             k.ResetEvent(self._ev)
             try:  # 再次双击 exe 时把已有实例叫回前台
@@ -921,7 +926,7 @@ def main():
     except Exception:
         pass
     app = App()
-    while True:
+    while not getattr(app, "_quit", False):
         try:
             app.run()
         except Exception:
